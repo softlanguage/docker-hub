@@ -1,28 +1,38 @@
-# docker build --network host --force-rm -f Dockerfile.v19pgvector -t softlang/postgres-cn:19-pgvector . 
+# docker build --network host --force-rm -f Dockerfile.v19pgvector -t softlang/postgres-cn:19.0-pgvector .
 # postgresql-19, support Chinese, base on bookworm
 FROM postgres:19-bookworm
 
 # https://github.com/docker-library/postgres/blob/master/19/bookworm/Dockerfile
+# PG19 has native REPACK (replaces VACUUM FULL/CLUSTER) so pg_repack is not installed,
+# and postgresql-19-mysql-fdw is not packaged by PGDG yet (mysql_fdw stops at 18)
+ARG plugins="postgresql-19-pgvector"
+ARG packages="locales iputils-ping wget htop micro procps net-tools"
+ARG pg_locale="zh_CN.utf8"
+ARG pg_wal_segsize=32
+# build-time only, not kept in the final image environment
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends $plugins $packages \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# localedef needs the locale source data shipped by the `locales` package installed above
 RUN localedef -i zh_CN -c -f UTF-8 -A /usr/share/locale/locale.alias zh_CN.UTF-8
 # the followed link list all supported LC_xxx
 # https://www.postgresql.org/docs/current/locale.html
 # LC_COLLATE and LC_CTYPE , micro=https://micro-editor.github.io
-# PG19 has native REPACK (replaces VACUUM FULL/CLUSTER) so pg_repack is not installed,
-# and postgresql-19-mysql-fdw is not packaged by PGDG yet (mysql_fdw stops at 18)
-ARG plugins="postgresql-19-pgvector"
-ARG packages="iputils-ping wget htop micro procps net-tools"
-#RUN sed -i 's/deb.debian.org/mirrors.ustc.edu.cn/g' /etc/apt/sources.list.d/debian.sources && \
-RUN apt update && apt install -y $plugins $packages \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # since 18+ the base image defaults to PGDATA=/var/lib/postgresql/19/docker, override it back
-# to the pre-18 location so this image keeps the familiar /var/lib/postgresql/data layout
+# to the pre-18 location so this image keeps the familiar /var/lib/postgresql/data layout.
+# NOTE: with this override a volume/bind mount must point at /var/lib/postgresql/data,
+# and the image gives up the 18+ layout that keeps two majors side by side for pg_upgrade --link
 ENV PGDATA=/var/lib/postgresql/data
-ENV POSTGRES_INITDB_ARGS="--wal-segsize=32"
-ENV LC_COLLATE=zh_CN.utf8
-ENV LC_CTYPE=zh_CN.utf8
-LABEL softlang_initdb="initdb -D /var/lib/postgresql/data --wal-segsize=32"
-LABEL softlang_tag="softlang LC_COLLATE,LC_CTYPE=zh_CN.utf8, plugins: $plugins, utils: $packages"
+# --locale/--encoding are explicit: the LC_* variables alone are only picked up implicitly by
+# initdb, and all of these are ignored once a data directory has already been initialized
+ENV POSTGRES_INITDB_ARGS="--locale=$pg_locale --encoding=UTF8 --wal-segsize=$pg_wal_segsize"
+ENV LC_COLLATE=$pg_locale
+ENV LC_CTYPE=$pg_locale
+LABEL softlang_initdb="initdb -D $PGDATA --locale=$pg_locale --encoding=UTF8 --wal-segsize=$pg_wal_segsize"
+LABEL softlang_tag="softlang LC_COLLATE,LC_CTYPE=$pg_locale, plugins: $plugins, utils: $packages"
 USER postgres
-# docker run -itd --rm --name pgdb -e POSTGRES_PASSWORD=123654 softlang/postgres-cn:19.0-pgvector
-# -e "POSTGRES_INITDB_ARGS=--wal-segsize=32"
+# mount a volume at /var/lib/postgresql/data, otherwise the 18+ entrypoint may refuse the layout
+# docker run -itd --rm --name pgdb -e POSTGRES_PASSWORD=123654 -v pgdata:/var/lib/postgresql/data softlang/postgres-cn:19.0-pgvector
+# do not override POSTGRES_INITDB_ARGS at runtime without repeating --locale=$pg_locale --encoding=UTF8
